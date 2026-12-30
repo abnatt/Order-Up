@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Order Up</title>
+<link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Courier+Prime:wght@400;700&family=Karla:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--tile:#dfe8e4;--ink:#1d2624;--steel:#8d9b9b;--paper:#fffdf3;--red:#c62f24;--board:#24453a}
+*{box-sizing:border-box}
+body{margin:0;font:16px Karla,sans-serif;color:var(--ink);background:var(--tile) linear-gradient(#fff9 2px,transparent 2px) 0 0/48px 48px}
+header{background:var(--red);color:#fff;padding:14px 20px;border-bottom:8px solid var(--ink)}
+h1,h2{font-family:'Alfa Slab One',serif;font-weight:400;margin:0}
+main{max-width:1150px;margin:auto;padding:16px;display:grid;gap:20px}
+.chalk{background:var(--board);color:#f1f5e9;border:10px solid #9a6b3f;border-radius:6px;padding:14px;font-family:'Courier Prime',monospace}
+.stats{display:flex;gap:28px;flex-wrap:wrap}.stats b{font:32px 'Alfa Slab One';display:block}
+details{background:var(--paper);padding:12px;border:2px solid var(--ink);border-radius:6px}
+summary{font-weight:700;cursor:pointer}
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-top:10px;align-items:end}
+input,select,textarea,button{font:inherit;padding:8px;border:2px solid var(--ink);border-radius:4px;background:#fff;color:var(--ink);width:100%}
+button{width:auto;cursor:pointer;font-weight:700}.primary{background:var(--red);color:#fff}
+:focus-visible{outline:3px solid #e8a317}
+.err{color:var(--red);font-weight:700}
+.board{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.col{min-height:200px;padding:0 8px 12px;border-radius:6px}.col.over{background:#fff8;outline:3px dashed var(--red)}
+.col h2{border-bottom:10px solid var(--steel);padding:6px 0;margin-bottom:14px;font-size:20px}
+.ticket{background:var(--paper);font-family:'Courier Prime',monospace;padding:10px 12px 16px;margin-bottom:12px;box-shadow:0 3px 6px #0003;position:relative;clip-path:polygon(0 0,100% 0,100% 100%,95% 96%,90% 100%,80% 96%,70% 100%,60% 96%,50% 100%,40% 96%,30% 100%,20% 96%,10% 100%,0 96%)}
+.ticket h3{margin:4px 0;font-size:17px;overflow-wrap:anywhere}
+.grip{touch-action:none;cursor:grab;user-select:none;border-bottom:2px dashed var(--steel);font-weight:700}
+.High{border-top:6px solid var(--red)}.Medium{border-top:6px solid #e8a317}.Low{border-top:6px solid #3d8b5f}
+.late{background:#ffe1dc}.late .due{color:var(--red);font-weight:700}
+.ticket button{font-size:13px;padding:5px 8px;margin:6px 4px 0 0}
+.stamp{position:absolute;right:8px;top:30px;color:var(--red);border:3px solid;padding:0 6px;transform:rotate(-12deg);font-weight:700;opacity:.7}
+.ghost{position:fixed;pointer-events:none;opacity:.85;rotate:3deg;z-index:9}
+img.qr{display:block;margin-top:10px}
+@media(max-width:700px){.board{grid-template-columns:1fr}.col{min-height:90px}}
+</style>
+</head>
+<body>
+<header><h1>Order Up 🛎️</h1><div>The club kitchen: every task on the rail.</div></header>
+<main>
+<section class="chalk"><div class="stats" id="stats"></div><div id="chefs"></div></section>
+
+<details id="formBox" open><summary id="formTitle">New order</summary>
+<form id="form" class="fields" novalidate>
+<label>Title<input name="title" maxlength="80"></label>
+<label>Chef<input name="chef" maxlength="30" list="chefList"></label>
+<label>Deadline<input name="due" type="date"></label>
+<label>Priority<select name="priority"><option>Low</option><option selected>Medium</option><option>High</option></select></label>
+<button class="primary">Send to kitchen</button>
+<button type="button" id="cancel" hidden>Cancel edit</button>
+</form><p class="err" id="err" role="alert"></p></details>
+<datalist id="chefList"></datalist>
+
+<details><summary>Turn group chat into orders</summary>
+<p>One message per line, like <code>Asha: I'll book the hall tomorrow, urgent</code></p>
+<textarea id="chat" rows="4"></textarea><button id="parse">Find orders</button><div id="found"></div></details>
+
+<details><summary>Weather check for outdoor events</summary>
+<div class="fields"><label>City<input id="city"></label><label>Event date<input id="wdate" type="date"></label><button id="check">Check rain</button></div>
+<div id="weather" aria-live="polite"></div></details>
+
+<details><summary>Registration QR code</summary>
+<div class="fields"><label>Registration link<input id="link" type="url" placeholder="https://"></label><button id="makeQr">Make QR code</button></div>
+<div id="qr" aria-live="polite"></div></details>
+
+<div class="fields"><label>Filter by chef<select id="fChef"></select></label><label>Filter by priority<select id="fPri"><option value="">All priorities</option><option>High</option><option>Medium</option><option>Low</option></select></label></div>
+<div class="board" id="board"></div>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+const COLS=['To Do','In Progress','Served'];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const day=(n=0)=>{const d=new Date();d.setDate(d.getDate()+n);return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+let orders=[],editing=null,drafts=[];
+try{const s=JSON.parse(localStorage.getItem('orders'));if(Array.isArray(s))orders=s}catch{}
+const save=()=>{try{localStorage.setItem('orders',JSON.stringify(orders))}catch{}};
+const add=o=>orders.push({...o,id:Date.now()+''+Math.random(),status:0});
+
+function ticket(o){
+ const late=o.due<day()&&o.status<2;
+ return `<article class="ticket ${o.priority} ${late?'late':''}" data-id="${o.id}">
+ <div class="grip">⠿ drag · ${o.priority}</div><h3>${esc(o.title)}</h3>
+ <div>Chef: ${esc(o.chef)}</div><div class="due">Due: ${o.due}${late?' (overdue)':''}</div>
+ ${o.status==2?'<span class="stamp">SERVED</span>':''}
+ ${o.status>0?'<button data-a="back">Move back</button>':''}${o.status<2?`<button data-a="next">${o.status?'Serve':'Start cooking'}</button>`:''}
+ <button data-a="edit">Edit</button><button data-a="del">Delete</button></article>`;
+}
+function render(){
+ const chefs=[...new Set(orders.map(o=>o.chef))].sort();
+ const served=orders.filter(o=>o.status==2).length;
+ $('#stats').innerHTML=[['Total',orders.length],['Pending',orders.length-served],['Served',served]].map(([k,v])=>`<div><b>${v}</b>${k}</div>`).join('');
+ $('#chefs').innerHTML=chefs.map(c=>`<p><strong>Chef ${esc(c)}:</strong> ${orders.filter(o=>o.chef===c).map(o=>esc(o.title)+' ('+COLS[o.status]+')').join(', ')}</p>`).join('')||'<p>No orders yet. Send the first one below.</p>';
+ $('#chefList').innerHTML=chefs.map(c=>`<option value="${esc(c)}">`).join('');
+ const chosen=$('#fChef').value;
+ $('#fChef').innerHTML='<option value="">All chefs</option>'+chefs.map(c=>`<option ${c===chosen?'selected':''}>${esc(c)}</option>`).join('');
+ const fc=$('#fChef').value,fp=$('#fPri').value;
+ $('#board').innerHTML=COLS.map((name,i)=>`<section class="col" data-col="${i}"><h2>${name}</h2>${orders.filter(o=>o.status==i&&(!fc||o.chef===fc)&&(!fp||o.priority===fp)).sort((a,b)=>a.due.localeCompare(b.due)).map(ticket).join('')||'<p>No tickets here.</p>'}</section>`).join('');
+}
+const update=()=>{save();render()};
+
+const form=$('#form');
+function reset(){editing=null;form.reset();$('#formTitle').textContent='New order';$('#cancel').hidden=true;$('#err').textContent=''}
+form.onsubmit=e=>{
+ e.preventDefault();
+ const o=Object.fromEntries(new FormData(form));o.title=o.title.trim();o.chef=o.chef.trim();
+ const old=orders.find(x=>x.id===editing);
+ const bad=!o.title?'Add a title.':!o.chef?'Assign a chef.':!o.due?'Pick a deadline.':o.due<day()&&o.due!==old?.due?'The deadline is in the past.':'';
+ if(bad){$('#err').textContent=bad;return}
+ old?Object.assign(old,o):add(o);reset();update();
+};
+$('#cancel').onclick=reset;
+$('#board').onclick=e=>{
+ const a=e.target.dataset.a;if(!a)return;
+ const o=orders.find(x=>x.id===e.target.closest('.ticket').dataset.id);
+ if(a==='next')o.status++;
+ if(a==='back')o.status--;
+ if(a==='del'){if(!confirm('Delete this order?'))return;orders=orders.filter(x=>x!==o);if(editing===o.id)reset()}
+ if(a==='edit'){editing=o.id;for(const k of ['title','chef','due','priority'])form[k].value=o[k];$('#formTitle').textContent='Edit order';$('#cancel').hidden=false;$('#formBox').open=true;$('#formBox').scrollIntoView();return}
+ update();
+};
+$('#fChef').onchange=$('#fPri').onchange=render;
+
+// Pointer events cover both mouse and touch
+$('#board').onpointerdown=e=>{
+ const grip=e.target.closest('.grip');if(!grip||e.button)return;
+ const card=grip.parentElement,ghost=card.cloneNode(true);
+ ghost.classList.add('ghost');ghost.style.width=card.offsetWidth+'px';document.body.append(ghost);
+ const at=ev=>document.elementFromPoint(ev.clientX,ev.clientY)?.closest('.col');
+ const move=ev=>{ghost.style.left=ev.clientX-30+'px';ghost.style.top=ev.clientY-15+'px';
+  document.querySelectorAll('.col').forEach(c=>c.classList.toggle('over',c===at(ev)));
+  if(ev.clientY>innerHeight-60)scrollBy(0,12);if(ev.clientY<60)scrollBy(0,-12)};
+ const end=ev=>{removeEventListener('pointermove',move);removeEventListener('pointerup',end);removeEventListener('pointercancel',end);
+  ghost.remove();const col=ev.type==='pointerup'&&at(ev);
+  if(col)orders.find(x=>x.id===card.dataset.id).status=+col.dataset.col;update()};
+ addEventListener('pointermove',move);addEventListener('pointerup',end);addEventListener('pointercancel',end);move(e);
+};
+
+function showDrafts(){
+ $('#found').innerHTML=drafts.map((d,i)=>`<p>${esc(d.title)}<br><small>${esc(d.chef)}, ${d.due}, ${d.priority}</small> <button data-i="${i}" data-ok="1">Approve</button> <button data-i="${i}">Skip</button></p>`).join('');
+}
+$('#parse').onclick=()=>{
+ drafts=$('#chat').value.split('\n').map(line=>{
+  const m=line.match(/^([^:]{1,30}):\s*(.+)$/);if(!m)return;
+  const [,who,text]=m;
+  if(!/\b(book|make|design|print|buy|send|post|edit|call|order|arrange|prepare|finish|need|i'll|i will)\b/i.test(text.replace(/’/g,"'")))return;
+  return {title:text.slice(0,80),chef:text.match(/@(\w+)/)?.[1]||who.trim(),
+   due:text.match(/\d{4}-\d{2}-\d{2}/)?.[0]||day(/today/i.test(text)?0:/tomorrow/i.test(text)?1:2),
+   priority:/urgent|asap/i.test(text)?'High':'Medium'};
+ }).filter(Boolean);
+ showDrafts();if(!drafts.length)$('#found').textContent='No tasks found. Use the format Name: message.';
+};
+$('#found').onclick=e=>{const {i,ok}=e.target.dataset;if(i==null)return;const [d]=drafts.splice(i,1);if(ok){add(d);update()}showDrafts()};
+
+async function getJSON(url){const r=await fetch(url,{signal:AbortSignal.timeout(8000)});if(!r.ok)throw Error();return r.json()}
+async function weather(){
+ const out=$('#weather'),city=$('#city').value.trim(),d=$('#wdate').value;
+ if(!city||!d){out.textContent='Enter a city and a date.';return}
+ if(d<day()||d>day(15)){out.textContent='Forecasts cover today to 15 days ahead.';return}
+ out.textContent='Checking the sky…';$('#check').disabled=true;
+ try{
+  const p=(await getJSON('https://geocoding-api.open-meteo.com/v1/search?count=1&name='+encodeURIComponent(city))).results?.[0];
+  if(!p){out.textContent='City not found. Check the spelling.';return}
+  const f=await getJSON(`https://api.open-meteo.com/v1/forecast?latitude=${p.latitude}&longitude=${p.longitude}&daily=precipitation_probability_max&timezone=auto&start_date=${d}&end_date=${d}`);
+  const rain=f.daily.precipitation_probability_max[0];if(rain==null)throw Error();
+  out.textContent=`${p.name}, ${p.country}: ${rain}% chance of rain. `+(rain>=50?'☔ Rain is likely. Book a backup hall.':'☀️ Looks good for outdoors.');
+ }catch{out.innerHTML='Could not load the forecast. <button>Retry</button>';out.querySelector('button').onclick=weather}
+ finally{$('#check').disabled=false}
+}
+$('#check').onclick=weather;
+
+function qr(){
+ const out=$('#qr'),link=$('#link').value.trim();
+ if(!/^https?:\/\/\S+\.\S+/.test(link)){out.textContent='Enter a full link starting with https://';return}
+ out.textContent='Making your QR code…';
+ const img=new Image();img.className='qr';img.alt='QR code for registration';
+ img.onload=()=>out.replaceChildren(img);
+ img.onerror=()=>{out.innerHTML='Could not make the QR code. <button>Retry</button>';out.querySelector('button').onclick=qr};
+ img.src='https://api.qrserver.com/v1/create-qr-code/?size=200x200&data='+encodeURIComponent(link);
+}
+$('#makeQr').onclick=qr;
+render();
+</script>
+</body>
+</html>
